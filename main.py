@@ -3,19 +3,17 @@ import re
 import time
 import feedparser
 import requests
-from deep_translator import GoogleTranslator
+from deep_translator import GoogleTranslator, MyMemoryTranslator
 
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 CHANNEL_ID = os.environ["CHANNEL_ID"]
 
-# فیدهای RSS معتبر اخبار خوب دنیا
 RSS_FEEDS = [
     "https://www.goodnewsnetwork.org/feed/",
     "https://www.positive.news/feed/",
 ]
 
 SENT_FILE = "sent_links.txt"
-translator = GoogleTranslator(source="auto", target="fa")
 
 
 def load_sent():
@@ -35,8 +33,23 @@ def clean_html(text):
   return re.sub(r"<[^>]+>", "", text or "").strip()
 
 
+def translate_text(text):
+  if not text:
+    return ""
+  # تلاش اول با گوگل ترنسلیت
+  try:
+    return GoogleTranslator(source="auto", target="fa").translate(text)
+  except Exception as e:
+    print(f"GoogleTranslator failed ({e}), trying MyMemory...")
+  # تلاش دوم با مترجم جایگزین MyMemory
+  try:
+    return MyMemoryTranslator(source="en-GB", target="fa-IR").translate(text)
+  except Exception as e:
+    print(f"MyMemoryTranslator also failed: {e}")
+    return None
+
+
 def extract_image(entry):
-  # بررسی فیلدهای مختلف برای پیدا کردن عکس خبر
   if "media_content" in entry and entry.media_content:
     return entry.media_content[0].get("url")
   if "media_thumbnail" in entry and entry.media_thumbnail:
@@ -45,7 +58,6 @@ def extract_image(entry):
     for enc in entry.enclosures:
       if enc.get("type", "").startswith("image"):
         return enc.get("href")
-  # جستجو داخل متن HTML خلاصه خبر
   content = entry.get("summary", "") + (
       entry.get("content", [{}])[0].get("value", "")
       if entry.get("content")
@@ -59,7 +71,6 @@ def extract_image(entry):
 
 def send_to_telegram(title_fa, summary_fa, link, image_url):
   caption = f"🌟 <b>{title_fa}</b>\n\n{summary_fa}\n\n🔗 <a href='{link}'>مطالعه متن اصلی خبر</a>"
-  # تلگرام محدودیت ۱۰۲۴ کاراکتر برای کپشن عکس دارد
   if len(caption) > 1000:
     caption = caption[:950] + f"...\n\n🔗 <a href='{link}'>ادامه خبر</a>"
 
@@ -74,8 +85,8 @@ def send_to_telegram(title_fa, summary_fa, link, image_url):
     resp = requests.post(url, data=payload, timeout=20)
     if resp.status_code == 200:
       return True
+    print(f"sendPhoto failed: {resp.status_code} - {resp.text}")
 
-  # اگر عکس نداشت یا ارسال عکس خطا داد، به صورت متنی بفرست
   url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
   payload = {
       "chat_id": CHANNEL_ID,
@@ -84,19 +95,23 @@ def send_to_telegram(title_fa, summary_fa, link, image_url):
       "disable_web_page_preview": False,
   }
   resp = requests.post(url, data=payload, timeout=20)
-  return resp.status_code == 200
+  if resp.status_code == 200:
+    return True
+  print(f"sendMessage failed: {resp.status_code} - {resp.text}")
+  return False
 
 
 def main():
   sent_links = load_sent()
   new_sent = set(sent_links)
   posted_count = 0
-  MAX_POSTS = 3  # تعداد خبر در هر بار اجرا
+  failed_attempts = 0
+  MAX_POSTS = 3
 
   for feed_url in RSS_FEEDS:
     feed = feedparser.parse(feed_url)
     for entry in feed.entries:
-      if posted_count >= MAX_POSTS:
+      if posted_count >= MAX_POSTS or failed_attempts >= 3:
         break
       link = entry.get("link", "")
       if not link or link in sent_links:
@@ -104,25 +119,31 @@ def main():
 
       title_en = clean_html(entry.get("title", ""))
       summary_en = clean_html(entry.get("summary", ""))
-      # کوتاه کردن خلاصه برای ترجمه تمیزتر
-      if len(summary_en) > 500:
-        summary_en = summary_en[:500].rsplit(" ", 1)[0] + "..."
+      if len(summary_en) > 400:
+        summary_en = summary_en[:400].rsplit(" ", 1)[0] + "..."
 
-      try:
-        title_fa = translator.translate(title_en)
-        summary_fa = translator.translate(summary_en) if summary_en else ""
-      except Exception as e:
-        print(f"Translation error: {e}")
+      title_fa = translate_text(title_en)
+      if not title_fa:
+        failed_attempts += 1
+        time.sleep(2)
         continue
+
+      time.sleep(1)
+      summary_fa = translate_text(summary_en) if summary_en else ""
+      if summary_fa is None:
+        summary_fa = ""
 
       image_url = extract_image(entry)
       if send_to_telegram(title_fa, summary_fa, link, image_url):
-        print(f"Posted: {title_fa}")
+        print(f"Posted successfully: {title_fa}")
         new_sent.add(link)
         posted_count += 1
         time.sleep(3)
+      else:
+        failed_attempts += 1
 
   save_sent(new_sent)
+  print(f"Done. Total posted: {posted_count}")
 
 
 if __name__ == "__main__":
