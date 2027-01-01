@@ -84,29 +84,36 @@ def send_to_telegram(title_fa, summary_fa, link, image_url):
         caption = caption[:950] + f"...\n\n🔗 <a href='{link}'>ادامه خبر</a>"
 
     if image_url:
-        url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendPhoto"
+        try:
+            url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendPhoto"
+            payload = {
+                "chat_id": CHANNEL_ID,
+                "photo": image_url,
+                "caption": caption,
+                "parse_mode": "HTML",
+            }
+            resp = requests.post(url, data=payload, timeout=20)
+            if resp.status_code == 200:
+                return True
+            print(f"sendPhoto failed: {resp.status_code} - {resp.text}")
+        except Exception as e:
+            print(f"sendPhoto network error: {e}")
+
+    try:
+        url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
         payload = {
             "chat_id": CHANNEL_ID,
-            "photo": image_url,
-            "caption": caption,
+            "text": caption,
             "parse_mode": "HTML",
+            "disable_web_page_preview": False,
         }
         resp = requests.post(url, data=payload, timeout=20)
         if resp.status_code == 200:
             return True
-        print(f"sendPhoto failed: {resp.status_code} - {resp.text}")
+        print(f"sendMessage failed: {resp.status_code} - {resp.text}")
+    except Exception as e:
+        print(f"sendMessage network error: {e}")
 
-    url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
-    payload = {
-        "chat_id": CHANNEL_ID,
-        "text": caption,
-        "parse_mode": "HTML",
-        "disable_web_page_preview": False,
-    }
-    resp = requests.post(url, data=payload, timeout=20)
-    if resp.status_code == 200:
-        return True
-    print(f"sendMessage failed: {resp.status_code} - {resp.text}")
     return False
 
 
@@ -120,12 +127,17 @@ def main():
     for feed_url in RSS_FEEDS:
         if posted_count >= MAX_POSTS or failed_attempts >= 5:
             break
-        feed = feedparser.parse(feed_url)
+        try:
+            feed = feedparser.parse(feed_url)
+        except Exception as e:
+            print(f"Failed to parse feed {feed_url}: {e}")
+            continue
+
         for entry in feed.entries:
             if posted_count >= MAX_POSTS or failed_attempts >= 5:
                 break
             link = entry.get("link", "")
-            if not link or link in sent_links:
+            if not link or link in new_sent:
                 continue
 
             title_en = clean_html(entry.get("title", ""))
@@ -148,10 +160,12 @@ def main():
             if send_to_telegram(title_fa, summary_fa, link, image_url):
                 print(f"Posted successfully: {title_fa}")
                 new_sent.add(link)
+                save_sent(new_sent)
                 posted_count += 1
                 time.sleep(3)
             else:
                 failed_attempts += 1
+                time.sleep(2)
 
     save_sent(new_sent)
     print(f"Done. Total posted: {posted_count}")
